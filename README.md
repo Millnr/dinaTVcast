@@ -6,6 +6,7 @@ iPhones and iPads list it under Screen Mirroring as **Fire TV Mirror**.
 It is for personal use only. It has no accounts, payments, analytics or store listing.
 
 **Download:** https://github.com/Millnr/dinaTVcast/releases/latest/download/FireMirror-Personal.apk
+(short link for the Fire TV: `tinyurl.com/22wjbv6m`)
 This link always points to the newest build: every push to `main` rebuilds the app and replaces the file in the
 `latest-apk` release.
 
@@ -24,11 +25,14 @@ This link always points to the newest build: every push to `main` rebuilds the a
 ### 2a. Install with the Downloader app (on the TV only)
 
 1. Install **Downloader** (by AFTVnews) from the Amazon Appstore. Search for "Downloader".
-2. Open it, allow access to files, and type this URL in the URL box:
+2. Open it, allow access to files, and type this short URL in the URL box:
 
    ```
-   https://github.com/Millnr/dinaTVcast/releases/latest/download/FireMirror-Personal.apk
+   tinyurl.com/22wjbv6m
    ```
+
+   It redirects to the full link,
+   `https://github.com/Millnr/dinaTVcast/releases/latest/download/FireMirror-Personal.apk`, which you can also type.
 
 3. Select **Go**. When the download finishes, choose **Install**. Choose **Delete** afterwards to free the
    space (about 3 MB).
