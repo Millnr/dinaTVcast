@@ -1,0 +1,77 @@
+name: Build and publish APK
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-apk
+  cancel-in-progress: false
+
+env:
+  RELEASE_TAG: latest-apk
+  APK_NAME: FireMirror-Personal.apk
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install SDK platform, NDK and CMake
+        run: sdkmanager "platforms;android-30" "build-tools;34.0.0" "ndk;26.1.10909125" "cmake;3.22.1"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Native protocol tests (host build, ASan/UBSan)
+        run: bash native-tests/run.sh
+
+      - name: Unit tests
+        run: ./gradlew --no-daemon testDebugUnitTest
+
+      - name: Build debug APK
+        run: ./gradlew --no-daemon assembleDebug
+
+      - name: Rename APK
+        run: cp app/build/outputs/apk/debug/app-debug.apk "$APK_NAME"
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: FireMirror-Personal
+          path: ${{ env.APK_NAME }}
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          notes="Debug build of ${GITHUB_SHA::7} (run ${GITHUB_RUN_NUMBER}).
+
+          Direct download (never changes):
+          https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/${APK_NAME}
+
+          Install: see README.md. Personal use only."
+          # move the tag to this commit; the release keeps its name and download URL
+          git tag -f "$RELEASE_TAG" "$GITHUB_SHA"
+          git push -f origin "refs/tags/$RELEASE_TAG"
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" "$APK_NAME" --clobber
+            gh release edit "$RELEASE_TAG" --title "FireMirror Personal (latest)" --notes "$notes" --latest --prerelease=false --draft=false
+          else
+            gh release create "$RELEASE_TAG" "$APK_NAME" --title "FireMirror Personal (latest)" --notes "$notes" --latest
+          fi

@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">FireMirror Personal</string>
+    <string name="receiver_name" translatable="false">Fire TV Mirror</string>
+    <string name="ready_to_mirror">Ready to mirror: %1$s</string>
+    <string name="tv_address">TV IP address: %1$s</string>
+    <string name="no_network">Waiting for Wi-Fi…</string>
+    <string name="waiting_hint">On your iPhone or iPad open Control Center, tap Screen Mirroring and pick this name.\nPress Back on the remote to stop mirroring.</string>
+    <string name="starting">Starting receiver…</string>
+    <string name="audio_only">Playing audio from your device</string>
+    <string name="error_retrying">Receiver error, retrying…</string>
+    <string name="notification_channel">AirPlay receiver</string>
+    <string name="notification_text">Advertising as \"%1$s\"</string>
+</resources>
