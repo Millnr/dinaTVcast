@@ -8,22 +8,26 @@
  *   3. an end-to-end session against the real RTSP server, playing the
  *      sender's role: GET /info, pair-setup, pair-verify, fp-setup, SETUP,
  *      an encrypted H.264 mirror stream and an encrypted AAC-ELD RTP packet.
+ *   4. a second sender taking over from a session that is still open
  *
  * GNU General Public License version 3 or later.
  */
 
 #include <arpa/inet.h>
+#include <errno.h>
 #include <netinet/in.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "raop.h"
 #include "dnssd.h"
 #include "crypto.h"
+#include "logger.h"
 #include "bplist.h"
 #include "playfair/playfair.h"
 
@@ -255,10 +259,35 @@ static void cb_audio(void *cls, raop_ntp_t *ntp, aac_decode_struct *d) {
     }
     pthread_mutex_unlock(&cap.lock);
 }
-static void cb_mirror_start(void *cls) { cap.mirror_started++; }
-static void cb_mirror_stop(void *cls) { cap.mirror_stopped++; }
+/* order of the mirror callbacks, as the app sees them: 'S' = start, 'T' = stop */
+static char events[64];
+static void add_event(char e) {
+    pthread_mutex_lock(&cap.lock);
+    size_t n = strlen(events);
+    if (n + 1 < sizeof(events)) { events[n] = e; events[n + 1] = 0; }
+    pthread_mutex_unlock(&cap.lock);
+}
+static void cb_mirror_start(void *cls) { cap.mirror_started++; add_event('S'); }
+static void cb_mirror_stop(void *cls) { cap.mirror_stopped++; add_event('T'); }
 static void cb_audio_start(void *cls, int ct, int spf) { cap.audio_started++; cap.audio_ct = ct; }
-static void cb_log(void *cls, int level, const char *msg) { if (getenv("VERBOSE")) printf("    [native %d] %s\n", level, msg); }
+static int leaked_name = 0;
+static void cb_log(void *cls, int level, const char *msg) {
+    if (strstr(msg, "Secret Name")) leaked_name = 1;
+    const char *tag = logger_split_tag(&msg);
+    if (getenv("VERBOSE")) printf("    %d %-8s %s\n", level, tag, msg);
+}
+
+static void test_log_tags(void) {
+    printf("log tags\n");
+    const char *m = "[rtsp] #1 connected";
+    const char *t = logger_split_tag(&m);
+    CHECK(!strcmp(t, "rtsp") && !strcmp(m, "#1 connected"), "prefix becomes the tag");
+    m = "raop_rtp_mirror first video frame";
+    CHECK(!strcmp(logger_split_tag(&m), "mirror"), "stream messages are tagged mirror");
+    m = "[unknown] x";
+    t = logger_split_tag(&m);
+    CHECK(!strcmp(t, "airplay") && !strcmp(m, "[unknown] x"), "anything else is tagged airplay, unchanged");
+}
 
 static int connect_tcp(unsigned short port) {
     int fd = socket(AF_INET, SOCK_STREAM, 0);
@@ -668,10 +697,161 @@ static void test_session(void) {
     dnssd_destroy(dnssd);
 }
 
+/* ------------------------------------------------------------------ two senders */
+
+static int wait_events(const char *expected) {
+    for (int i = 0; i < 200 && strcmp(events, expected); i++) usleep(10000);
+    usleep(50000);
+    return !strcmp(events, expected);
+}
+
+/* 1 = closed by the receiver, 0 = still open */
+static int closed_by_peer(int fd) {
+    char c;
+    struct timeval tv = { 0, 500000 };
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    int r = recv(fd, &c, 1, 0);
+    tv.tv_sec = 3; tv.tv_usec = 0;
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    return r == 0 || (r < 0 && errno != EAGAIN && errno != EWOULDBLOCK);
+}
+
+/* Session set-up as a sender does it, up to the mirroring stream. `padding` adds that many
+ * bytes to the stream SETUP body. Returns the control socket; *dport = mirror data port. */
+static int start_sender(unsigned short port, const char *model, int padding, uint64_t *dport) {
+    char *body = NULL;
+    int blen = 0;
+    *dport = 0;
+    int fd = connect_tcp(port);
+    if (fd < 0) return -1;
+    if (rtsp(fd, "GET", "/info", NULL, NULL, 0, NULL, NULL) != 200) { close(fd); return -1; }
+    unsigned char key[32];
+    crypto_random_bytes(key, 32);
+    rtsp(fd, "POST", "/pair-setup", "application/octet-stream", key, 32, NULL, NULL);
+    unsigned char m1[68] = { 1, 0, 0, 0 };
+    crypto_random_bytes(m1 + 4, 64);
+    rtsp(fd, "POST", "/pair-verify", "application/octet-stream", m1, 68, NULL, NULL);
+    unsigned char fp[164] = { 'F','P','L','Y', 3, 1 };
+    rtsp(fd, "POST", "/fp-setup", "application/octet-stream", fp, 16, NULL, NULL);
+    rtsp(fd, "POST", "/fp-setup", "application/octet-stream", fp, 164, NULL, NULL);
+
+    char zero[72] = {0}, *bin;
+    uint32_t len;
+    plist_t d = plist_new_dict();
+    plist_dict_set_item(d, "ekey", plist_new_data(zero, 72));
+    plist_dict_set_item(d, "eiv", plist_new_data(zero, 16));
+    plist_dict_set_item(d, "timingPort", plist_new_uint(1));
+    plist_dict_set_item(d, "timingProtocol", plist_new_string("NTP"));
+    plist_dict_set_item(d, "model", plist_new_string(model));
+    plist_dict_set_item(d, "osVersion", plist_new_string("27.0.1"));
+    plist_dict_set_item(d, "name", plist_new_string("Secret Name"));
+    plist_dict_set_item(d, "isScreenMirroringSession", plist_new_bool(1));
+    plist_dict_set_item(d, "combinedGetInfoWithControlSetup", plist_new_bool(1));
+    plist_to_bin(d, &bin, &len);
+    rtsp(fd, "SETUP", "rtsp://127.0.0.1/1", "application/x-apple-binary-plist", bin, len, NULL, NULL);
+    free(bin); plist_free(d);
+
+    d = plist_new_dict();
+    plist_t arr = plist_new_array(), st = plist_new_dict();
+    plist_dict_set_item(st, "type", plist_new_uint(110));
+    plist_dict_set_item(st, "streamConnectionID", plist_new_uint(42));
+    if (padding) {
+        char *pad = calloc(1, padding);
+        plist_dict_set_item(st, "padding", plist_new_data(pad, padding));
+        free(pad);
+    }
+    plist_array_append_item(arr, st);
+    plist_dict_set_item(d, "streams", arr);
+    plist_to_bin(d, &bin, &len);
+    if (rtsp(fd, "SETUP", "rtsp://127.0.0.1/1", "application/x-apple-binary-plist", bin, len, &body, &blen) == 200) {
+        plist_t r = NULL;
+        plist_from_bin(body, blen, &r);
+        plist_get_uint_val(plist_dict_get_item(plist_array_get_item(plist_dict_get_item(r, "streams"), 0), "dataPort"), dport);
+        plist_free(r);
+        free(body);
+    }
+    free(bin); plist_free(d);
+    return fd;
+}
+
+static void test_two_senders(void) {
+    printf("two senders\n");
+    unsigned char seed[32] = { 1 };
+    const char hw[6] = { 0x02, 0x11, 0x22, 0x33, 0x44, 0x55 };
+    const char txt[] = "\x10" "model=AppleTV3,2";
+    dnssd_t *dnssd = dnssd_init("Fire TV Mirror", hw, 6, txt, sizeof(txt) - 1, txt, sizeof(txt) - 1, 0x5A7FFEE6ull);
+    raop_callbacks_t cbs;
+    memset(&cbs, 0, sizeof(cbs));
+    cbs.video_process = cb_video;
+    cbs.audio_process = cb_audio;
+    cbs.mirror_start = cb_mirror_start;
+    cbs.mirror_stop = cb_mirror_stop;
+    raop_t *raop = raop_init(8, &cbs, seed);
+    raop_set_log_callback(raop, cb_log, NULL);
+    raop_set_log_level(raop, LOGGER_INFO);
+    raop_set_dnssd(raop, dnssd);
+    unsigned short port = 0;
+    raop_start(raop, &port);
+    raop_set_port(raop, port);
+    events[0] = 0;
+
+    uint64_t ipad_port = 0, iphone_port = 0;
+    int ipad = start_sender(port, "iPad12,2", 0, &ipad_port);
+    CHECK(ipad >= 0 && ipad_port > 0 && !strcmp(events, "S"), "iPad session running");
+
+    /* opening the Screen Mirroring list on another device only probes the receiver */
+    int probe = connect_tcp(port);
+    CHECK(rtsp(probe, "GET", "/info", NULL, NULL, 0, NULL, NULL) == 200, "second device can probe /info");
+    CHECK(rtsp(ipad, "POST", "/feedback", NULL, NULL, 0, NULL, NULL) == 200 && !strcmp(events, "S"),
+          "the probe does not disturb the iPad session");
+    close(probe);
+
+    struct timespec t0, t1;
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    int iphone = start_sender(port, "iPhone18,2", 77000, &iphone_port);
+    clock_gettime(CLOCK_MONOTONIC, &t1);
+    long ms = (t1.tv_sec - t0.tv_sec) * 1000 + (t1.tv_nsec - t0.tv_nsec) / 1000000;
+    CHECK(ms < 1500, "takeover does not stall the new sender (%ld ms)", ms);
+    CHECK(iphone >= 0 && iphone_port > 0, "iPhone SETUP (77 KB body) answered with a data port");
+    CHECK(closed_by_peer(ipad), "iPad session is ended by the takeover");
+    close(ipad);
+    CHECK(wait_events("STS"), "app sees stop (iPad), then start (iPhone): %s", events);
+    CHECK(rtsp(iphone, "POST", "/feedback", NULL, NULL, 0, NULL, NULL) == 200, "iPhone session still alive");
+
+    /* and back to the iPad */
+    ipad = start_sender(port, "iPad12,2", 0, &ipad_port);
+    CHECK(ipad >= 0 && ipad_port > 0 && closed_by_peer(iphone), "iPad takes over again");
+    close(iphone);
+    close(ipad);
+    CHECK(wait_events("STSTST"), "callbacks stay paired after switching back: %s", events);
+
+    /* a sender closes the video connection first, then ends the session: stopping must
+     * not close the listening socket under the mirror thread (this aborted the process) */
+    for (int i = 0; i < 5; i++) {
+        uint64_t dport = 0;
+        int fd = start_sender(port, "iPad12,2", 0, &dport);
+        int vfd = connect_tcp((unsigned short) dport);
+        usleep(20000);
+        close(vfd);
+        usleep(20000);
+        rtsp(fd, "TEARDOWN", "rtsp://127.0.0.1/1", NULL, NULL, 0, NULL, NULL);
+        close(fd);
+    }
+    int again = connect_tcp(port);
+    CHECK(rtsp(again, "GET", "/info", NULL, NULL, 0, NULL, NULL) == 200, "receiver survives normal session ends");
+    close(again);
+    CHECK(!leaked_name, "the sender's device name is not logged");
+
+    raop_destroy(raop);
+    dnssd_destroy(dnssd);
+}
+
 int main(int argc, char **argv) {
     test_crypto();
     test_bplist(argc > 1 ? argv[1] : NULL, argc > 2 ? argv[2] : NULL);
+    test_log_tags();
     test_session();
+    test_two_senders();
     printf("\n%s (%d failure%s)\n", failures ? "FAILED" : "PASSED", failures, failures == 1 ? "" : "s");
     return failures ? 1 : 0;
 }

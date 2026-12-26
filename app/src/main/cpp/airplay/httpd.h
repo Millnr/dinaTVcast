@@ -37,6 +37,8 @@ int httpd_is_running(httpd_t *httpd);
 int httpd_start(httpd_t *httpd, unsigned short *port);
 void httpd_stop(httpd_t *httpd);
 void httpd_disconnect_all(httpd_t *httpd);
+/* Closes every connection except `keep` for which match() is true. Only from the conn_request callback. */
+int httpd_remove_others(httpd_t *httpd, void *keep, int (*match)(void *user_data));
 
 void httpd_destroy(httpd_t *httpd);
 

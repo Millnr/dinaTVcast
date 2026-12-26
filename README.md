@@ -74,6 +74,20 @@ gives sideloaded apps no reliable start-at-boot).
 
 The app is controlled only with the remote: no touch, no menus.
 
+Only one device mirrors at a time. Starting on a second device ends the first one's session.
+
+## Logs
+
+Connect with ADB (see 2b), clear the log, try to mirror once, then save it:
+
+```
+adb logcat -c
+adb logcat -v time -s airplay rtsp pair fairplay mirror FireMirror FireMirrorVideo FireMirrorAudio FireMirrorNative AndroidRuntime DEBUG libc
+```
+
+`rtsp` shows every request (`>`) and response (`<`) with a connection number (`#1`), except the periodic
+`/feedback`. Device names and keys are not logged.
+
 ## Known limitations
 
 - **Protected content shows black.** Netflix, Disney+, Apple TV+ and other DRM (FairPlay) video, and many

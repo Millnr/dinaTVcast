@@ -39,6 +39,10 @@ void logger_destroy(logger_t *logger);
 void logger_set_level(logger_t *logger, int level);
 void logger_set_callback(logger_t *logger, logger_callback_t callback, void *cls);
 
+/* logcat tag for a message: "[rtsp] text" gives "rtsp" and moves *msg to "text";
+ * stream messages map to "mirror", anything else to "airplay". */
+const char *logger_split_tag(const char **msg);
+
 void logger_log(logger_t *logger, int level, const char *fmt, ...);
 
 #ifdef __cplusplus

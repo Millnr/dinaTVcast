@@ -46,6 +46,7 @@ struct raop_s {
     dnssd_t *dnssd;
 
     unsigned short port;
+    int last_conn_id;
 };
 
 struct raop_conn_s {
@@ -62,11 +63,32 @@ struct raop_conn_s {
     unsigned char *remote;
     int remotelen;
 
+    /* FireMirror: number and address used in the log */
+    int id;
+    char peer[48];
+
     /* FireMirror: stream state, to tell the app when a session starts/ends */
     int mirror_active;
     int audio_active;
 };
 typedef struct raop_conn_s raop_conn_t;
+
+static const char *
+conn_status(http_response_t *response, char status[4]) {
+    int len = 0;
+    const char *data = http_response_get_data(response, &len);
+    /* "RTSP/1.0 200 OK" */
+    memcpy(status, len >= 12 ? data + 9 : "???", 3);
+    status[3] = 0;
+    return status;
+}
+
+/* a connection that owns a session: keys were exchanged and streams may be running */
+static int
+conn_has_session(void *ptr) {
+    raop_conn_t *conn = ptr;
+    return conn->raop_ntp || conn->raop_rtp || conn->raop_rtp_mirror;
+}
 
 #include "raop_handlers.h"
 
@@ -97,22 +119,30 @@ conn_init(void *opaque, unsigned char *local, int locallen, unsigned char *remot
         return NULL;
     }
 
+    conn->id = ++raop->last_conn_id;
+    if (remotelen == 4) {
+        inet_ntop(AF_INET, remote, conn->peer, sizeof(conn->peer));
+    } else if (remotelen == 16) {
+        inet_ntop(AF_INET6, remote, conn->peer, sizeof(conn->peer));
+    }
+    logger_log(raop->logger, LOGGER_INFO, "[rtsp] #%d connected from %s", conn->id, conn->peer);
+
     if (locallen == 4) {
-        logger_log(conn->raop->logger, LOGGER_INFO,
+        logger_log(conn->raop->logger, LOGGER_DEBUG,
                    "Local: %d.%d.%d.%d",
                    local[0], local[1], local[2], local[3]);
     } else if (locallen == 16) {
-        logger_log(conn->raop->logger, LOGGER_INFO,
+        logger_log(conn->raop->logger, LOGGER_DEBUG,
                    "Local: %02x%02x:%02x%02x:%02x%02x:%02x%02x:%02x%02x:%02x%02x:%02x%02x:%02x%02x",
                    local[0], local[1], local[2], local[3], local[4], local[5], local[6], local[7],
                    local[8], local[9], local[10], local[11], local[12], local[13], local[14], local[15]);
     }
     if (remotelen == 4) {
-        logger_log(conn->raop->logger, LOGGER_INFO,
+        logger_log(conn->raop->logger, LOGGER_DEBUG,
                    "Remote: %d.%d.%d.%d",
                    remote[0], remote[1], remote[2], remote[3]);
     } else if (remotelen == 16) {
-        logger_log(conn->raop->logger, LOGGER_INFO,
+        logger_log(conn->raop->logger, LOGGER_DEBUG,
                    "Remote: %02x%02x:%02x%02x:%02x%02x:%02x%02x:%02x%02x:%02x%02x:%02x%02x:%02x%02x",
                    remote[0], remote[1], remote[2], remote[3], remote[4], remote[5], remote[6], remote[7],
                    remote[8], remote[9], remote[10], remote[11], remote[12], remote[13], remote[14], remote[15]);
@@ -150,9 +180,18 @@ conn_request(void *ptr, http_request_t *request, http_response_t **response) {
     method = http_request_get_method(request);
     url = http_request_get_url(request);
     cseq = http_request_get_header(request, "CSeq");
+    int request_datalen = 0;
+    http_request_get_data(request, &request_datalen);
     if (!method || !cseq) {
+        logger_log(conn->raop->logger, LOGGER_WARNING, "[rtsp] #%d > %s %s without CSeq: not answered",
+                   conn->id, method ? method : "?", url ? url : "?");
         return;
     }
+    /* sent every few seconds during a session */
+    int level = (url && !strcmp(url, "/feedback")) ? LOGGER_DEBUG : LOGGER_INFO;
+    const char *user_agent = http_request_get_header(request, "User-Agent");
+    logger_log(conn->raop->logger, level, "[rtsp] #%d > %s %s cseq %s, %d bytes, %s", conn->id, method,
+               url ? url : "?", cseq, request_datalen, user_agent ? user_agent : "no User-Agent");
 
     *response = http_response_init("RTSP/1.0", 200, "OK");
 
@@ -218,7 +257,7 @@ conn_request(void *ptr, http_request_t *request, http_response_t **response) {
             }
             plist_free(root);
         }
-        logger_log(conn->raop->logger, LOGGER_INFO, "TEARDOWN audio=%d mirror=%d", teardown_audio, teardown_mirror);
+        logger_log(conn->raop->logger, LOGGER_INFO, "[rtsp] #%d TEARDOWN audio=%d mirror=%d", conn->id, teardown_audio, teardown_mirror);
         if (teardown_audio && conn->raop_rtp) {
             raop_rtp_stop(conn->raop_rtp);
             if (conn->audio_active) {
@@ -247,8 +286,13 @@ conn_request(void *ptr, http_request_t *request, http_response_t **response) {
     }
     if (handler != NULL) {
         handler(conn, request, *response, &response_data, &response_datalen);
+    } else if (strcmp(method, "FLUSH") && strcmp(method, "TEARDOWN")) {
+        logger_log(conn->raop->logger, LOGGER_INFO, "[rtsp] #%d no handler for %s %s, answering 200", conn->id, method, url ? url : "?");
     }
     http_response_finish(*response, response_data, response_datalen);
+    char status[4];
+    logger_log(conn->raop->logger, level, "[rtsp] #%d < %s cseq %s, %d bytes%s", conn->id, conn_status(*response, status),
+               cseq, response_datalen, http_response_get_disconnect(*response) ? ", closing" : "");
     if (response_data) {
         free(response_data);
         response_data = NULL;
@@ -260,7 +304,7 @@ static void
 conn_destroy(void *ptr) {
     raop_conn_t *conn = ptr;
 
-    logger_log(conn->raop->logger, LOGGER_INFO, "Destroying connection");
+    logger_log(conn->raop->logger, LOGGER_INFO, "[rtsp] #%d connection ended", conn->id);
 
     if (conn->raop->callbacks.conn_destroy) {
         conn->raop->callbacks.conn_destroy(conn->raop->callbacks.cls);

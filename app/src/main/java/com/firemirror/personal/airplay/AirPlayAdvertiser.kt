@@ -111,7 +111,7 @@ class AirPlayAdvertiser(context: Context) {
     }
 
     companion object {
-        private const val TAG = "FireMirrorNsd"
+        private const val TAG = "airplay"
         private const val INITIAL_RETRY_MS = 2_000L
         private const val MAX_RETRY_MS = 60_000L
     }

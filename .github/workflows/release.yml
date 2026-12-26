@@ -2,7 +2,8 @@ name: Build and publish APK
 
 on:
   push:
-    branches: [main]
+    # fix/** branches publish to a separate pre-release (test-apk), never to latest-apk
+    branches: [main, "fix/**"]
   workflow_dispatch:
 
 permissions:
@@ -13,7 +14,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  RELEASE_TAG: latest-apk
+  RELEASE_TAG: ${{ github.ref == 'refs/heads/main' && 'latest-apk' || 'test-apk' }}
   APK_NAME: FireMirror-Personal.apk
 
 jobs:
@@ -63,10 +64,17 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          if [ "$RELEASE_TAG" = latest-apk ]; then
+            title="FireMirror Personal (latest)"; url="releases/latest/download"
+            create="--latest"; edit="--latest --prerelease=false"
+          else
+            title="FireMirror Personal (test build of ${GITHUB_REF_NAME})"; url="releases/download/${RELEASE_TAG}"
+            create="--prerelease"; edit="--prerelease"
+          fi
           notes="Debug build of ${GITHUB_SHA::7} (run ${GITHUB_RUN_NUMBER}).
 
           Direct download (never changes):
-          https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/${APK_NAME}
+          https://github.com/${GITHUB_REPOSITORY}/${url}/${APK_NAME}
 
           Install: see README.md. Personal use only."
           # move the tag to this commit; the release keeps its name and download URL
@@ -74,7 +82,7 @@ jobs:
           git push -f origin "refs/tags/$RELEASE_TAG"
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
             gh release upload "$RELEASE_TAG" "$APK_NAME" --clobber
-            gh release edit "$RELEASE_TAG" --title "FireMirror Personal (latest)" --notes "$notes" --latest --prerelease=false --draft=false
+            gh release edit "$RELEASE_TAG" --title "$title" --notes "$notes" $edit --draft=false
           else
-            gh release create "$RELEASE_TAG" "$APK_NAME" --title "FireMirror Personal (latest)" --notes "$notes" --latest
+            gh release create "$RELEASE_TAG" "$APK_NAME" --title "$title" --notes "$notes" $create
           fi

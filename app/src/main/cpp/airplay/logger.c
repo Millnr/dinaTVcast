@@ -16,6 +16,7 @@
 #include <stdio.h>
 #include <stdarg.h>
 #include <assert.h>
+#include <string.h>
 
 #include "logger.h"
 #include "compat.h"
@@ -137,3 +138,21 @@ logger_log(logger_t *logger, int level, const char *fmt, ...)
 	}
 }
 
+const char *
+logger_split_tag(const char **msg)
+{
+	static const char *const tags[] = { "rtsp", "pair", "fairplay", "mirror" };
+	const char *m = *msg;
+
+	if (m[0] == '[') {
+		for (size_t i = 0; i < sizeof(tags) / sizeof(tags[0]); i++) {
+			size_t n = strlen(tags[i]);
+			if (!strncmp(m + 1, tags[i], n) && m[n + 1] == ']') {
+				m += n + 2;
+				*msg = (*m == ' ') ? m + 1 : m;
+				return tags[i];
+			}
+		}
+	}
+	return strncmp(m, "raop_rtp_mirror", 15) ? "airplay" : "mirror";
+}

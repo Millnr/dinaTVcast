@@ -128,8 +128,8 @@ class MirrorService : Service(), NativeReceiver.Listener {
         receiver = r
         port = p
         Log.i(TAG, "receiver '${AirPlayConfig.RECEIVER_NAME}' deviceid ${AirPlayConfig.deviceId(identity.mac)} port $p")
-        Log.i(TAG, "TXT _airplay._tcp: $airplayTxt")
-        Log.i(TAG, "TXT _raop._tcp: $raopTxt")
+        Log.i("airplay", "TXT _airplay._tcp: $airplayTxt")
+        Log.i("airplay", "TXT _raop._tcp: $raopTxt")
         onMain { advertiser.start(AirPlayConfig.RECEIVER_NAME, identity.mac, p, airplayTxt, raopTxt) }
         if (currentAddress == null) currentAddress = findIpv4Address()
         MirrorHub.update {

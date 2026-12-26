@@ -151,6 +151,7 @@ raop_rtp_mirror_thread(void *arg)
     unsigned char sps_pps[4096];
     size_t sps_pps_len = 0;
     uint64_t sps_pps_timestamp = 0;
+    bool logged_frame = false, logged_drop = false;
     int ret = 0;
 
 #ifdef DUMP_H264
@@ -198,7 +199,7 @@ raop_rtp_mirror_thread(void *arg)
             struct sockaddr_storage saddr;
             socklen_t saddrlen;
 
-            logger_log(raop_rtp_mirror->logger, LOGGER_DEBUG, "raop_rtp_mirror accepting client");
+            logger_log(raop_rtp_mirror->logger, LOGGER_INFO, "raop_rtp_mirror sender opened the video data connection");
             saddrlen = sizeof(saddr);
             stream_fd = accept(raop_rtp_mirror->mirror_data_sock, (struct sockaddr *)&saddr, &saddrlen);
             if (stream_fd == -1) {
@@ -325,8 +326,14 @@ raop_rtp_mirror_thread(void *arg)
                 }
 
                 if (!valid) {
-                    logger_log(raop_rtp_mirror->logger, LOGGER_DEBUG, "raop_rtp_mirror dropping undecodable frame (%d bytes)", payload_size);
+                    logger_log(raop_rtp_mirror->logger, logged_drop ? LOGGER_DEBUG : LOGGER_WARNING,
+                               "raop_rtp_mirror dropping undecodable frame (%d bytes)", payload_size);
+                    logged_drop = true;
                 } else {
+                    if (!logged_frame) {
+                        logger_log(raop_rtp_mirror->logger, LOGGER_INFO, "raop_rtp_mirror first video frame (%d bytes, idr %d)", payload_size, idr);
+                        logged_frame = true;
+                    }
                     h264_decode_struct h264_data;
                     memset(&h264_data, 0, sizeof(h264_data));
                     h264_data.data_len = payload_size + sps_pps_len;
@@ -347,6 +354,11 @@ raop_rtp_mirror_thread(void *arg)
                 logger_log(raop_rtp_mirror->logger, LOGGER_INFO, "raop_rtp_mirror codec packet: %.0fx%.0f (option 0x%02x)",
                            width, height, packet[6]);
 
+                if (payload_size == 0 || (payload_size >= 8 && !memcmp(payload + 4, "hvc1", 4))) {
+                    logger_log(raop_rtp_mirror->logger, LOGGER_ERR,
+                               "raop_rtp_mirror sender is using HEVC (H.265), only H.264 is supported: no picture");
+                    break;
+                }
                 if (payload_size < 11) {
                     logger_log(raop_rtp_mirror->logger, LOGGER_ERR, "raop_rtp_mirror SPS/PPS payload too short (%d)", payload_size);
                     break;
@@ -452,23 +464,24 @@ raop_rtp_start_mirror(raop_rtp_mirror_t *raop_rtp_mirror, int use_udp, unsigned 
 void raop_rtp_mirror_stop(raop_rtp_mirror_t *raop_rtp_mirror) {
     assert(raop_rtp_mirror);
 
-    /* Check that we are running and thread is not
-     * joined (should never be while still running) */
+    /* Nothing to do if the thread was never started or is already joined. A thread
+     * that ended by itself (running == 0, joined == 0) must still be joined. */
     MUTEX_LOCK(raop_rtp_mirror->run_mutex);
-    if (!raop_rtp_mirror->running || raop_rtp_mirror->joined) {
+    if (raop_rtp_mirror->joined) {
         MUTEX_UNLOCK(raop_rtp_mirror->run_mutex);
         return;
     }
     raop_rtp_mirror->running = 0;
     MUTEX_UNLOCK(raop_rtp_mirror->run_mutex);
 
+    /* Join the thread before closing its socket: closing wakes its select(), and
+     * FD_ISSET(-1) then aborts the whole process (fortified libc). */
+    THREAD_JOIN(raop_rtp_mirror->thread_mirror);
+
     if (raop_rtp_mirror->mirror_data_sock != -1) {
         closesocket(raop_rtp_mirror->mirror_data_sock);
         raop_rtp_mirror->mirror_data_sock = -1;
     }
-
-    /* Join the thread */
-    THREAD_JOIN(raop_rtp_mirror->thread_mirror);
 
     /* Mark thread as joined */
     MUTEX_LOCK(raop_rtp_mirror->run_mutex);

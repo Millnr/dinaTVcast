@@ -26,6 +26,23 @@
 typedef void (*raop_handler_t)(raop_conn_t *, http_request_t *,
                                http_response_t *, char **, int *);
 
+/* What distinguishes one sender from another. No names, addresses or keys. */
+static void
+raop_log_sender(raop_conn_t *conn, plist_t setup)
+{
+    static const char *const keys[] = { "model", "osVersion", "sourceVersion", "timingProtocol" };
+    char *val[4] = { NULL };
+    uint8_t combined = 0, screen = 0;
+    for (int i = 0; i < 4; i++) plist_get_string_val(plist_dict_get_item(setup, keys[i]), &val[i]);
+    plist_get_bool_val(plist_dict_get_item(setup, "combinedGetInfoWithControlSetup"), &combined);
+    plist_get_bool_val(plist_dict_get_item(setup, "isScreenMirroringSession"), &screen);
+    logger_log(conn->raop->logger, LOGGER_INFO,
+               "[rtsp] #%d SETUP session: model %s, OS %s, AirPlay %s, timing %s, screen %d, combinedGetInfo %d",
+               conn->id, val[0] ? val[0] : "?", val[1] ? val[1] : "?", val[2] ? val[2] : "?", val[3] ? val[3] : "?",
+               screen, combined);
+    for (int i = 0; i < 4; i++) plist_mem_free(val[i]);
+}
+
 static plist_t
 raop_audio_entry(uint64_t type, int latencies)
 {
@@ -157,7 +174,7 @@ raop_handler_pairsetup(raop_conn_t *conn,
 
     data = http_request_get_data(request, &datalen);
     if (datalen != 32) {
-        logger_log(conn->raop->logger, LOGGER_ERR, "Invalid pair-setup data");
+        logger_log(conn->raop->logger, LOGGER_ERR, "[pair] Invalid pair-setup data");
         return;
     }
 
@@ -170,7 +187,7 @@ raop_handler_pairsetup(raop_conn_t *conn,
         memcpy(*response_data, public_key, sizeof(public_key));
         *response_datalen = sizeof(public_key);
     }
-    logger_log(conn->raop->logger, LOGGER_INFO, "pair-setup done");
+    logger_log(conn->raop->logger, LOGGER_INFO, "[pair] pair-setup done");
 }
 
 static void
@@ -179,6 +196,11 @@ raop_handler_pairverify(raop_conn_t *conn,
                         char **response_data, int *response_datalen)
 {
     if (pairing_session_check_handshake_status(conn->pairing)) {
+        int len = 0;
+        const char *body = http_request_get_data(request, &len);
+        if (len > 0 && body[0] == 1) {
+            logger_log(conn->raop->logger, LOGGER_WARNING, "[pair] pair-verify without a pair-setup before it: empty answer");
+        }
         return;
     }
     unsigned char public_key[X25519_KEY_SIZE];
@@ -188,24 +210,24 @@ raop_handler_pairverify(raop_conn_t *conn,
 
     data = (unsigned char *) http_request_get_data(request, &datalen);
     if (datalen < 4) {
-        logger_log(conn->raop->logger, LOGGER_ERR, "Invalid pair-verify data");
+        logger_log(conn->raop->logger, LOGGER_ERR, "[pair] Invalid pair-verify data");
         return;
     }
     switch (data[0]) {
         case 1:
             if (datalen != 4 + X25519_KEY_SIZE + X25519_KEY_SIZE) {
-                logger_log(conn->raop->logger, LOGGER_ERR, "Invalid pair-verify data");
+                logger_log(conn->raop->logger, LOGGER_ERR, "[pair] Invalid pair-verify data");
                 return;
             }
             /* We can fall through these errors, the result will just be garbage... */
             if (pairing_session_handshake(conn->pairing, data + 4, data + 4 + X25519_KEY_SIZE)) {
-                logger_log(conn->raop->logger, LOGGER_ERR, "Error initializing pair-verify handshake");
+                logger_log(conn->raop->logger, LOGGER_ERR, "[pair] Error initializing pair-verify handshake");
             }
             if (pairing_session_get_public_key(conn->pairing, public_key)) {
-                logger_log(conn->raop->logger, LOGGER_ERR, "Error getting ECDH public key");
+                logger_log(conn->raop->logger, LOGGER_ERR, "[pair] Error getting ECDH public key");
             }
             if (pairing_session_get_signature(conn->pairing, signature)) {
-                logger_log(conn->raop->logger, LOGGER_ERR, "Error getting ED25519 signature");
+                logger_log(conn->raop->logger, LOGGER_ERR, "[pair] Error getting ED25519 signature");
             }
             *response_data = malloc(sizeof(public_key) + sizeof(signature));
             if (*response_data) {
@@ -217,16 +239,16 @@ raop_handler_pairverify(raop_conn_t *conn,
             break;
         case 0:
             if (datalen != 4 + PAIRING_SIG_SIZE) {
-                logger_log(conn->raop->logger, LOGGER_ERR, "Invalid pair-verify data");
+                logger_log(conn->raop->logger, LOGGER_ERR, "[pair] Invalid pair-verify data");
                 return;
             }
 
             if (pairing_session_finish(conn->pairing, data + 4)) {
-                logger_log(conn->raop->logger, LOGGER_ERR, "Incorrect pair-verify signature");
+                logger_log(conn->raop->logger, LOGGER_ERR, "[pair] Incorrect pair-verify signature");
                 http_response_set_disconnect(response, 1);
                 return;
             }
-            logger_log(conn->raop->logger, LOGGER_INFO, "pair-verify succeeded");
+            logger_log(conn->raop->logger, LOGGER_INFO, "[pair] pair-verify succeeded");
             http_response_add_header(response, "Content-Type", "application/octet-stream");
             break;
     }
@@ -258,15 +280,19 @@ raop_handler_fpsetup(raop_conn_t *conn,
             http_response_add_header(response, "Content-Type", "application/octet-stream");
             if (!fairplay_handshake(conn->fairplay, data, (unsigned char *) *response_data)) {
                 *response_datalen = 32;
-                logger_log(conn->raop->logger, LOGGER_INFO, "fp-setup handshake done");
+                logger_log(conn->raop->logger, LOGGER_INFO, "[fairplay] fp-setup handshake done");
             } else {
                 free(*response_data);
                 *response_data = NULL;
             }
         }
     } else {
-        logger_log(conn->raop->logger, LOGGER_ERR, "Invalid fp-setup data length");
+        logger_log(conn->raop->logger, LOGGER_ERR, "[fairplay] Invalid fp-setup data length %d", datalen);
         return;
+    }
+    if (!*response_data) {
+        logger_log(conn->raop->logger, LOGGER_ERR, "[fairplay] fp-setup refused: version %d, mode %d", data[4],
+                   data[datalen == 16 ? 14 : 12]);
     }
 }
 
@@ -307,7 +333,7 @@ raop_handler_setup(raop_conn_t *conn,
     plist_t req_root_node = NULL;
     plist_from_bin(data, data_len, &req_root_node);
     if (!req_root_node) {
-        logger_log(conn->raop->logger, LOGGER_ERR, "SETUP without a valid bplist body");
+        logger_log(conn->raop->logger, LOGGER_ERR, "[rtsp] SETUP without a valid bplist body");
         http_response_set_disconnect(response, 1);
         return;
     }
@@ -321,7 +347,7 @@ raop_handler_setup(raop_conn_t *conn,
         /* The first SETUP call that initializes keys and timing */
         unsigned char aesiv[16];
         unsigned char aeskey[16];
-        logger_log(conn->raop->logger, LOGGER_INFO, "SETUP: session keys");
+        raop_log_sender(conn, req_root_node);
 
         char *eiv = NULL;
         uint64_t eiv_len = 0;
@@ -330,7 +356,7 @@ raop_handler_setup(raop_conn_t *conn,
         uint64_t ekey_len = 0;
         plist_get_data_val(req_ekey_node, &ekey, &ekey_len);
         if (eiv_len != 16 || ekey_len != 72) {
-            logger_log(conn->raop->logger, LOGGER_ERR, "SETUP: bad eiv (%llu) / ekey (%llu) length",
+            logger_log(conn->raop->logger, LOGGER_ERR, "[rtsp] SETUP: bad eiv (%llu) / ekey (%llu) length",
                        (unsigned long long) eiv_len, (unsigned long long) ekey_len);
             plist_mem_free(eiv);
             plist_mem_free(ekey);
@@ -343,7 +369,7 @@ raop_handler_setup(raop_conn_t *conn,
 
         /* ekey is 72 bytes, aeskey is 16 bytes */
         int ret = fairplay_decrypt(conn->fairplay, (unsigned char *) ekey, aeskey);
-        logger_log(conn->raop->logger, LOGGER_DEBUG, "fairplay_decrypt ret = %d", ret);
+        logger_log(conn->raop->logger, LOGGER_DEBUG, "[fairplay] fairplay_decrypt ret = %d", ret);
         plist_mem_free(eiv);
         plist_mem_free(ekey);
         unsigned char ecdh_secret[X25519_KEY_SIZE];
@@ -354,6 +380,14 @@ raop_handler_setup(raop_conn_t *conn,
         logger_log(conn->raop->logger, LOGGER_DEBUG, "timing_rport = %llu", (unsigned long long) timing_rport);
 
         /* a new session on this connection replaces any previous one */
+        /* One session at a time, and the newest sender wins: end any session another
+         * connection still holds (active, or stale because its sender disappeared).
+         * Its stop callbacks run here, before this session's start callbacks. */
+        int ended = httpd_remove_others(conn->raop->httpd, conn, conn_has_session);
+        if (ended) {
+            logger_log(conn->raop->logger, LOGGER_INFO, "[rtsp] #%d takes over, %d older session(s) ended", conn->id, ended);
+        }
+
         if (conn->raop_rtp_mirror) {
             raop_rtp_mirror_destroy(conn->raop_rtp_mirror);
             conn->raop_rtp_mirror = NULL;
@@ -391,7 +425,7 @@ raop_handler_setup(raop_conn_t *conn,
             plist_t req_stream_node = plist_array_get_item(req_streams_node, i);
             uint64_t type = 0;
             plist_get_uint_val(plist_dict_get_item(req_stream_node, "type"), &type);
-            logger_log(conn->raop->logger, LOGGER_DEBUG, "SETUP stream type = %llu", (unsigned long long) type);
+            logger_log(conn->raop->logger, LOGGER_DEBUG, "[rtsp] SETUP stream type = %llu", (unsigned long long) type);
 
             switch (type) {
                 case 110: {
@@ -399,18 +433,18 @@ raop_handler_setup(raop_conn_t *conn,
                     unsigned short dport = 0;
                     uint64_t stream_connection_id = 0;
                     plist_get_uint_val(plist_dict_get_item(req_stream_node, "streamConnectionID"), &stream_connection_id);
-                    logger_log(conn->raop->logger, LOGGER_DEBUG, "streamConnectionID = %llu", (unsigned long long) stream_connection_id);
+                    logger_log(conn->raop->logger, LOGGER_DEBUG, "[mirror] streamConnectionID = %llu", (unsigned long long) stream_connection_id);
 
                     if (conn->raop_rtp_mirror) {
                         raop_rtp_init_mirror_aes(conn->raop_rtp_mirror, stream_connection_id);
                         raop_rtp_start_mirror(conn->raop_rtp_mirror, use_udp, &dport);
-                        logger_log(conn->raop->logger, LOGGER_INFO, "SETUP: mirroring stream on TCP port %d", dport);
+                        logger_log(conn->raop->logger, LOGGER_INFO, "[mirror] SETUP: mirroring stream on TCP port %d", dport);
                         if (!conn->mirror_active) {
                             conn->mirror_active = 1;
                             if (conn->raop->callbacks.mirror_start) conn->raop->callbacks.mirror_start(conn->raop->callbacks.cls);
                         }
                     } else {
-                        logger_log(conn->raop->logger, LOGGER_ERR, "Mirroring not initialized at SETUP, playing will fail!");
+                        logger_log(conn->raop->logger, LOGGER_ERR, "[mirror] Mirroring not initialized at SETUP, playing will fail!");
                         http_response_set_disconnect(response, 1);
                     }
 
@@ -427,7 +461,7 @@ raop_handler_setup(raop_conn_t *conn,
                     plist_get_uint_val(plist_dict_get_item(req_stream_node, "ct"), &ct);
                     plist_get_uint_val(plist_dict_get_item(req_stream_node, "spf"), &spf);
                     plist_get_uint_val(plist_dict_get_item(req_stream_node, "controlPort"), &remote_cport);
-                    logger_log(conn->raop->logger, LOGGER_INFO, "SETUP: audio stream ct = %llu spf = %llu",
+                    logger_log(conn->raop->logger, LOGGER_INFO, "[rtsp] SETUP: audio stream ct = %llu spf = %llu",
                                (unsigned long long) ct, (unsigned long long) spf);
 
                     if (conn->raop_rtp) {
@@ -436,7 +470,7 @@ raop_handler_setup(raop_conn_t *conn,
                         }
                         conn->audio_active = 1;
                         raop_rtp_start_audio(conn->raop_rtp, use_udp, (unsigned short) remote_cport, &cport, &dport);
-                        logger_log(conn->raop->logger, LOGGER_INFO, "SETUP: audio on UDP data port %d, control port %d", dport, cport);
+                        logger_log(conn->raop->logger, LOGGER_INFO, "[rtsp] SETUP: audio on UDP data port %d, control port %d", dport, cport);
                     } else {
                         logger_log(conn->raop->logger, LOGGER_ERR, "RAOP not initialized at SETUP, playing will fail!");
                         http_response_set_disconnect(response, 1);
@@ -450,7 +484,7 @@ raop_handler_setup(raop_conn_t *conn,
                     break;
                 }
                 default:
-                    logger_log(conn->raop->logger, LOGGER_ERR, "SETUP tries to setup stream of unknown type %llu", (unsigned long long) type);
+                    logger_log(conn->raop->logger, LOGGER_ERR, "[rtsp] SETUP tries to setup stream of unknown type %llu", (unsigned long long) type);
                     http_response_set_disconnect(response, 1);
                     break;
             }
@@ -569,7 +603,7 @@ raop_handler_record(raop_conn_t *conn,
                     http_request_t *request, http_response_t *response,
                     char **response_data, int *response_datalen)
 {
-    logger_log(conn->raop->logger, LOGGER_INFO, "RECORD");
+    logger_log(conn->raop->logger, LOGGER_INFO, "[rtsp] RECORD");
     http_response_add_header(response, "Audio-Latency", "11025");
     http_response_add_header(response, "Audio-Jack-Status", "connected; type=analog");
 }

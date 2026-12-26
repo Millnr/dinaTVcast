@@ -104,7 +104,8 @@ static void log_callback(void *cls, int level, const char *msg) {
         case LOGGER_NOTICE: case LOGGER_INFO: prio = ANDROID_LOG_INFO; break;
         default: prio = ANDROID_LOG_DEBUG; break;
     }
-    __android_log_write(prio, TAG, msg);
+    const char *tag = logger_split_tag(&msg);
+    __android_log_write(prio, tag, msg);
 }
 
 /* ---------------------------------------------------------------- receiver callbacks */
@@ -247,12 +248,10 @@ static void cb_mirror_stop(void *cls) {
 
 static void cb_conn_init(void *cls) {
     (void) cls;
-    __android_log_write(ANDROID_LOG_INFO, TAG, "client connected");
 }
 
 static void cb_conn_destroy(void *cls) {
     (void) cls;
-    __android_log_write(ANDROID_LOG_INFO, TAG, "client connection closed");
 }
 
 static void cb_video_flush(void *cls) {

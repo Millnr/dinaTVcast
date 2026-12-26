@@ -17,6 +17,7 @@
 #include <stdio.h>
 #include <assert.h>
 #include <errno.h>
+#include <netinet/tcp.h>
 
 #include "httpd.h"
 #include "netutils.h"
@@ -132,6 +133,20 @@ httpd_add_connection(httpd_t *httpd, int fd, unsigned char *local, int local_len
     return 0;
 }
 
+/* A sender that leaves the Wi-Fi never closes its connection. Without keepalive it
+ * would hold its slot for ever, and a full table accepts no new sender. */
+static void
+httpd_set_keepalive(httpd_t *httpd, int fd)
+{
+    int on = 1, idle = 30, interval = 10, count = 3;
+    if (setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, &on, sizeof(on)) < 0 ||
+        setsockopt(fd, IPPROTO_TCP, TCP_KEEPIDLE, &idle, sizeof(idle)) < 0 ||
+        setsockopt(fd, IPPROTO_TCP, TCP_KEEPINTVL, &interval, sizeof(interval)) < 0 ||
+        setsockopt(fd, IPPROTO_TCP, TCP_KEEPCNT, &count, sizeof(count)) < 0) {
+        logger_log(httpd->logger, LOGGER_WARNING, "could not enable keepalive on socket %d: %d", fd, errno);
+    }
+}
+
 static int
 httpd_accept_connection(httpd_t *httpd, int server_fd, int is_ipv6)
 {
@@ -160,6 +175,7 @@ httpd_accept_connection(httpd_t *httpd, int server_fd, int is_ipv6)
 
     logger_log(httpd->logger, LOGGER_INFO, "Accepted %s client on socket %d",
                (is_ipv6 ? "IPv6"  : "IPv4"), fd);
+    httpd_set_keepalive(httpd, fd);
     local = netutils_get_address(&local_saddr, &local_len);
     remote = netutils_get_address(&remote_saddr, &remote_len);
 
@@ -184,6 +200,20 @@ httpd_remove_connection(httpd_t *httpd, http_connection_t *connection)
     closesocket(connection->socket_fd);
     connection->connected = 0;
     httpd->open_connections--;
+}
+
+int
+httpd_remove_others(httpd_t *httpd, void *keep, int (*match)(void *user_data))
+{
+    int removed = 0;
+    for (int i = 0; i < httpd->max_connections; i++) {
+        http_connection_t *connection = &httpd->connections[i];
+        if (connection->connected && connection->user_data != keep && match(connection->user_data)) {
+            httpd_remove_connection(httpd, connection);
+            removed++;
+        }
+    }
+    return removed;
 }
 
 static THREAD_RETVAL

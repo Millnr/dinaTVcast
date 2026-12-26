@@ -328,7 +328,14 @@ raop_ntp_thread(void *arg)
         gettimeofday(&now, NULL);
         wait_time.tv_sec = now.tv_sec + 3;
         wait_time.tv_nsec = now.tv_usec * 1000;
-        pthread_cond_timedwait(&raop_ntp->wait_cond, &raop_ntp->wait_mutex, &wait_time);
+        /* The stop signal is lost if it came while waiting for a reply above: without this
+         * check, ending a session could block the RTSP server for 3 seconds. */
+        MUTEX_LOCK(raop_ntp->run_mutex);
+        int running = raop_ntp->running;
+        MUTEX_UNLOCK(raop_ntp->run_mutex);
+        if (running) {
+            pthread_cond_timedwait(&raop_ntp->wait_cond, &raop_ntp->wait_mutex, &wait_time);
+        }
         MUTEX_UNLOCK(raop_ntp->wait_mutex);
     }
 
