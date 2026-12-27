@@ -30,16 +30,17 @@ object AirPlayConfig {
      * 1 photo, 2 FairPlay video, 5 slideshow, 6, 7 screen mirroring, 9 audio, 10,
      * 11 audio redundancy, 12 FairPlay secure auth, 13 photo preloading, 14 FairPlay auth,
      * 15 artwork, 16 progress, 17 text metadata, 18-21 audio formats 1-4,
-     * 22 FairPlay authentication, 25, 27 legacy pairing, 28, 30 RAOP.
+     * 22 FairPlay authentication, 25, 27 legacy pairing, 28, 30 RAOP,
+     * 42 screen multi codec (UxPlay option -h265): newer iPhones mirror in H.265.
      * Video (bit 0) and HLS (bit 4) are off: this is a mirroring receiver.
      */
     val FEATURE_BITS: List<Int> = listOf(
-        1, 2, 5, 6, 7, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 25, 27, 28, 30,
+        1, 2, 5, 6, 7, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 25, 27, 28, 30, 42,
     )
 
     val FEATURES: Long = FEATURE_BITS.fold(0L) { acc, bit -> acc or (1L shl bit) }
 
-    /** "0x5A7FFEE6,0x0": low 32 bits, high 32 bits. */
+    /** "0x5A7FFEE6,0x400": low 32 bits, high 32 bits. */
     val FEATURES_STRING: String =
         "0x%X,0x%X".format(FEATURES and 0xFFFFFFFFL, (FEATURES ushr 32) and 0xFFFFFFFFL)
 

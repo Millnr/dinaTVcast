@@ -62,6 +62,7 @@ struct raop_conn_s {
 
     unsigned char *remote;
     int remotelen;
+    unsigned int remote_scope;
 
     /* FireMirror: number and address used in the log */
     int id;
@@ -93,7 +94,8 @@ conn_has_session(void *ptr) {
 #include "raop_handlers.h"
 
 static void *
-conn_init(void *opaque, unsigned char *local, int locallen, unsigned char *remote, int remotelen) {
+conn_init(void *opaque, unsigned char *local, int locallen, unsigned char *remote, int remotelen,
+          unsigned int remote_scope) {
     raop_t *raop = opaque;
     raop_conn_t *conn;
 
@@ -158,6 +160,7 @@ conn_init(void *opaque, unsigned char *local, int locallen, unsigned char *remot
 
     conn->locallen = locallen;
     conn->remotelen = remotelen;
+    conn->remote_scope = remote_scope;
 
     if (raop->callbacks.conn_init) {
         raop->callbacks.conn_init(raop->callbacks.cls);

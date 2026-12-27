@@ -7,10 +7,10 @@ package com.firemirror.personal.airplay
 class NativeReceiver private constructor(private var handle: Long) {
 
     interface Listener {
-        /** Annex-B SPS+PPS, sent at stream start and on every format change (rotation). */
+        /** Annex-B SPS+PPS (H.264) or VPS+SPS+PPS (H.265), sent at stream start and on every format change (rotation). */
         fun onVideoConfig(config: ByteArray, width: Int, height: Int)
 
-        /** Annex-B access unit; for an IDR frame the SPS+PPS are prepended. */
+        /** Annex-B access unit; for an IDR frame the codec config is prepended. */
         fun onVideoFrame(frame: ByteArray, ptsUs: Long, idr: Boolean)
 
         /** ct: 2 = ALAC (decoded to PCM natively), 4 = AAC-LC, 8 = AAC-ELD; spf = samples per frame. */

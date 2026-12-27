@@ -23,7 +23,7 @@ typedef struct httpd_s httpd_t;
 
 struct httpd_callbacks_s {
 	void* opaque;
-	void* (*conn_init)(void *opaque, unsigned char *local, int locallen, unsigned char *remote, int remotelen);
+	void* (*conn_init)(void *opaque, unsigned char *local, int locallen, unsigned char *remote, int remotelen, unsigned int remote_scope);
 	void  (*conn_request)(void *ptr, http_request_t *request, http_response_t **response);
 	void  (*conn_destroy)(void *ptr);
 };

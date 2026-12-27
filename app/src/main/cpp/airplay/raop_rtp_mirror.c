@@ -66,23 +66,10 @@ struct raop_rtp_mirror_s {
 static int
 raop_rtp_parse_remote(raop_rtp_mirror_t *raop_rtp_mirror, const unsigned char *remote, int remotelen)
 {
-    char current[25];
-    int family;
     int ret;
     assert(raop_rtp_mirror);
-    if (remotelen == 4) {
-        family = AF_INET;
-    } else if (remotelen == 16) {
-        family = AF_INET6;
-    } else {
-        return -1;
-    }
-    memset(current, 0, sizeof(current));
-    sprintf(current, "%d.%d.%d.%d", remote[0], remote[1], remote[2], remote[3]);
-    logger_log(raop_rtp_mirror->logger, LOGGER_DEBUG, "raop_rtp_mirror parse remote ip = %s", current);
-    ret = netutils_parse_address(family, current,
-                                 &raop_rtp_mirror->remote_saddr,
-                                 sizeof(raop_rtp_mirror->remote_saddr));
+    /* only the address family is used: the sender opens these connections */
+    ret = netutils_make_address(remote, remotelen, 0, 0, &raop_rtp_mirror->remote_saddr);
     if (ret < 0) {
         return -1;
     }
@@ -134,6 +121,43 @@ raop_rtp_init_mirror_aes(raop_rtp_mirror_t *raop_rtp_mirror, uint64_t streamConn
 //#define DUMP_H264
 
 #define RAOP_PACKET_LEN 32768
+/*
+ * H.265 codec packet: a "hvc1" sample entry whose hvcC box lists the VPS, SPS and PPS.
+ * Writes them as Annex-B. Returns the length, or -1 if they are missing or do not fit.
+ */
+static int
+hevc_config_to_annexb(const unsigned char *data, int len, unsigned char *out, int out_size)
+{
+    int pos = 8, out_len = 0;
+    unsigned int found = 0;
+
+    while (pos + 4 <= len && memcmp(data + pos, "hvcC", 4)) pos++;
+    pos += 4 + 22;                         /* box type, fixed part of the record */
+    if (pos >= len) return -1;
+    int arrays = data[pos++];
+    for (int i = 0; i < arrays; i++) {
+        if (pos + 3 > len) return -1;
+        int type = data[pos] & 0x3f;       /* 32 VPS, 33 SPS, 34 PPS */
+        int count = (data[pos + 1] << 8) | data[pos + 2];
+        pos += 3;
+        for (int j = 0; j < count; j++) {
+            if (pos + 2 > len) return -1;
+            int size = (data[pos] << 8) | data[pos + 1];
+            pos += 2;
+            if (size == 0 || size > len - pos) return -1;
+            if (type >= 32 && type <= 34) {
+                if (size + 4 > out_size - out_len) return -1;
+                memcpy(out + out_len, nal_start_code, 4);
+                memcpy(out + out_len + 4, data + pos, size);
+                out_len += size + 4;
+                found |= 1u << (type - 32);
+            }
+            pos += size;
+        }
+    }
+    return found == 7 ? out_len : -1;
+}
+
 /**
  * Mirror
  */
@@ -151,6 +175,7 @@ raop_rtp_mirror_thread(void *arg)
     unsigned char sps_pps[4096];
     size_t sps_pps_len = 0;
     uint64_t sps_pps_timestamp = 0;
+    bool h265 = false;
     bool logged_frame = false, logged_drop = false;
     int ret = 0;
 
@@ -321,7 +346,12 @@ raop_rtp_mirror_thread(void *arg)
                     memcpy(payload_decrypted + pos, nal_start_code, 4);
                     pos += 4;
                     if (payload_decrypted[pos] & 0x80) { valid = false; break; }   /* forbidden_zero_bit */
-                    if ((payload_decrypted[pos] & 0x1f) == 5) idr = true;
+                    if (h265) {
+                        int type = (payload_decrypted[pos] >> 1) & 0x3f;
+                        if (type >= 16 && type <= 23) idr = true;      /* IDR, CRA, BLA */
+                    } else if ((payload_decrypted[pos] & 0x1f) == 5) {
+                        idr = true;
+                    }
                     pos += nc_len;
                 }
 
@@ -354,10 +384,22 @@ raop_rtp_mirror_thread(void *arg)
                 logger_log(raop_rtp_mirror->logger, LOGGER_INFO, "raop_rtp_mirror codec packet: %.0fx%.0f (option 0x%02x)",
                            width, height, packet[6]);
 
-                if (payload_size == 0 || (payload_size >= 8 && !memcmp(payload + 4, "hvc1", 4))) {
+                if (payload_size == 0) {
                     logger_log(raop_rtp_mirror->logger, LOGGER_ERR,
-                               "raop_rtp_mirror sender is using HEVC (H.265), only H.264 is supported: no picture");
+                               "raop_rtp_mirror sender wants a codec that was not advertised: no picture");
                     break;
+                }
+                h265 = payload_size >= 8 && !memcmp(payload + 4, "hvc1", 4);
+                logger_log(raop_rtp_mirror->logger, LOGGER_INFO, "raop_rtp_mirror codec is %s", h265 ? "H.265" : "H.264");
+                if (h265) {
+                    int len = hevc_config_to_annexb(payload, payload_size, sps_pps, sizeof(sps_pps));
+                    if (len < 0) {
+                        logger_log(raop_rtp_mirror->logger, LOGGER_ERR, "raop_rtp_mirror bad H.265 codec packet (%d bytes)", payload_size);
+                        sps_pps_len = 0;
+                        break;
+                    }
+                    sps_pps_len = len;
+                    goto deliver_config;
                 }
                 if (payload_size < 11) {
                     logger_log(raop_rtp_mirror->logger, LOGGER_ERR, "raop_rtp_mirror SPS/PPS payload too short (%d)", payload_size);
@@ -383,6 +425,7 @@ raop_rtp_mirror_thread(void *arg)
                 memcpy(ptr, nal_start_code, 4); ptr += 4;
                 memcpy(ptr, payload + sps_size + 11, pps_size);
                 sps_pps_len = sps_size + pps_size + 8;
+            deliver_config:
                 sps_pps_timestamp = byteutils_get_long(packet, 8);
 
                 h264_decode_struct h264_data;
@@ -445,7 +488,6 @@ raop_rtp_start_mirror(raop_rtp_mirror_t *raop_rtp_mirror, int use_udp, unsigned 
     if (raop_rtp_mirror->remote_saddr.ss_family == AF_INET6) {
         use_ipv6 = 1;
     }
-    use_ipv6 = 0;
     if (raop_rtp_init_mirror_sockets(raop_rtp_mirror, use_ipv6) < 0) {
         logger_log(raop_rtp_mirror->logger, LOGGER_ERR, "raop_rtp_mirror initializing sockets failed");
         MUTEX_UNLOCK(raop_rtp_mirror->run_mutex);

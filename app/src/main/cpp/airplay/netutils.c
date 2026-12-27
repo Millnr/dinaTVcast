@@ -164,6 +164,28 @@ netutils_init_socket(unsigned short *port, int use_ipv6, int use_udp)
     return -1;
 }
 
+int
+netutils_make_address(const unsigned char *addr, int len, unsigned int scope, unsigned short port,
+                      struct sockaddr_storage *out)
+{
+    memset(out, 0, sizeof(*out));
+    if (len == 4) {
+        struct sockaddr_in *sin = (struct sockaddr_in *) out;
+        sin->sin_family = AF_INET;
+        sin->sin_port = htons(port);
+        memcpy(&sin->sin_addr, addr, 4);
+        return sizeof(*sin);
+    } else if (len == 16) {
+        struct sockaddr_in6 *sin6 = (struct sockaddr_in6 *) out;
+        sin6->sin6_family = AF_INET6;
+        sin6->sin6_port = htons(port);
+        sin6->sin6_scope_id = scope;
+        memcpy(&sin6->sin6_addr, addr, 16);
+        return sizeof(*sin6);
+    }
+    return -1;
+}
+
 // Src is the ip address
 int
 netutils_parse_address(int family, const char *src, void *dst, int dstlen)

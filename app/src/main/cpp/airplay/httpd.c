@@ -104,7 +104,8 @@ httpd_destroy(httpd_t *httpd)
 }
 
 static int
-httpd_add_connection(httpd_t *httpd, int fd, unsigned char *local, int local_len, unsigned char *remote, int remote_len)
+httpd_add_connection(httpd_t *httpd, int fd, unsigned char *local, int local_len, unsigned char *remote, int remote_len,
+                     unsigned int remote_scope)
 {
     void *user_data;
     int i;
@@ -120,7 +121,7 @@ httpd_add_connection(httpd_t *httpd, int fd, unsigned char *local, int local_len
         return -1;
     }
 
-    user_data = httpd->callbacks.conn_init(httpd->callbacks.opaque, local, local_len, remote, remote_len);
+    user_data = httpd->callbacks.conn_init(httpd->callbacks.opaque, local, local_len, remote, remote_len, remote_scope);
     if (!user_data) {
         logger_log(httpd->logger, LOGGER_ERR, "Error initializing HTTP request handler");
         return -1;
@@ -179,7 +180,8 @@ httpd_accept_connection(httpd_t *httpd, int server_fd, int is_ipv6)
     local = netutils_get_address(&local_saddr, &local_len);
     remote = netutils_get_address(&remote_saddr, &remote_len);
 
-    ret = httpd_add_connection(httpd, fd, local, local_len, remote, remote_len);
+    unsigned int scope = remote_saddr.ss_family == AF_INET6 ? ((struct sockaddr_in6 *) &remote_saddr)->sin6_scope_id : 0;
+    ret = httpd_add_connection(httpd, fd, local, local_len, remote, remote_len, scope);
     if (ret == -1) {
         shutdown(fd, SHUT_RDWR);
         closesocket(fd);
@@ -305,8 +307,9 @@ httpd_thread(void *arg)
             httpd->server_fd6 != -1 && FD_ISSET(httpd->server_fd6, &rfds)) {
             ret = httpd_accept_connection(httpd, httpd->server_fd6, 1);
             if (ret == -1) {
-                logger_log(httpd->logger, LOGGER_ERR, "httpd error in accept ipv6");
-                break;
+                /* never let this take the IPv4 service down */
+                logger_log(httpd->logger, LOGGER_WARNING, "httpd error in accept ipv6: %d", SOCKET_GET_ERROR());
+                continue;
             } else if (ret == 0) {
                 continue;
             }
@@ -441,11 +444,10 @@ httpd_start(httpd_t *httpd, unsigned short *port)
         MUTEX_UNLOCK(httpd->run_mutex);
         return -1;
     }
-    httpd->server_fd6 = -1;/*= netutils_init_socket(port, 1, 0);
-	if (httpd->server_fd6 == -1) {
-		logger_log(httpd->logger, LOGGER_WARNING, "Error initialising IPv6 socket %d", SOCKET_GET_ERROR());
-		logger_log(httpd->logger, LOGGER_WARNING, "Continuing without IPv6 support");
-	}*/
+    httpd->server_fd6 = netutils_init_socket(port, 1, 0);
+    if (httpd->server_fd6 == -1) {
+        logger_log(httpd->logger, LOGGER_WARNING, "No IPv6 socket (%d), continuing with IPv4 only", SOCKET_GET_ERROR());
+    }
 
     if (httpd->server_fd4 != -1 && listen(httpd->server_fd4, backlog) == -1) {
         logger_log(httpd->logger, LOGGER_ERR, "Error listening to IPv4 socket");
@@ -455,11 +457,9 @@ httpd_start(httpd_t *httpd, unsigned short *port)
         return -2;
     }
     if (httpd->server_fd6 != -1 && listen(httpd->server_fd6, backlog) == -1) {
-        logger_log(httpd->logger, LOGGER_ERR, "Error listening to IPv6 socket");
-        closesocket(httpd->server_fd4);
+        logger_log(httpd->logger, LOGGER_WARNING, "Error listening to IPv6 socket, continuing with IPv4 only");
         closesocket(httpd->server_fd6);
-        MUTEX_UNLOCK(httpd->run_mutex);
-        return -2;
+        httpd->server_fd6 = -1;
     }
     logger_log(httpd->logger, LOGGER_INFO, "Initialized server socket(s)");
 

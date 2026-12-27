@@ -402,7 +402,7 @@ raop_handler_setup(raop_conn_t *conn,
         }
 
         unsigned short timing_lport = 0;
-        conn->raop_ntp = raop_ntp_init(conn->raop->logger, conn->remote, conn->remotelen, (unsigned short) timing_rport);
+        conn->raop_ntp = raop_ntp_init(conn->raop->logger, conn->remote, conn->remotelen, conn->remote_scope, (unsigned short) timing_rport);
         raop_ntp_start(conn->raop_ntp, &timing_lport);
 
         conn->raop_rtp = raop_rtp_init(conn->raop->logger, &conn->raop->callbacks, conn->raop_ntp, conn->remote, conn->remotelen, aeskey, aesiv, ecdh_secret);

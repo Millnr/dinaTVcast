@@ -2,6 +2,8 @@ package com.firemirror.personal.media
 
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Test
 
 class MediaHelpersTest {
@@ -24,6 +26,32 @@ class MediaHelpersTest {
     @Test
     fun withStartCodePrefixes() {
         assertArrayEquals(byteArrayOf(0, 0, 0, 1, 0x67), VideoDecoder.withStartCode(byteArrayOf(0x67)))
+    }
+
+    @Test
+    fun h264ConfigUsesTwoBuffers() {
+        val c = VideoDecoder.parseConfig(byteArrayOf(0, 0, 0, 1, 0x67, 1, 0, 0, 0, 1, 0x68, 2))!!
+        assertEquals("video/avc", c.mime)
+        assertEquals(2, c.csd.size)
+        assertArrayEquals(byteArrayOf(0, 0, 0, 1, 0x67, 1), c.csd[0])
+        assertArrayEquals(byteArrayOf(0, 0, 0, 1, 0x68, 2), c.csd[1])
+    }
+
+    @Test
+    fun h265ConfigUsesOneBuffer() {
+        val data = byteArrayOf(0, 0, 0, 1, 0x40, 1, 9, 0, 0, 0, 1, 0x42, 1, 8, 0, 0, 0, 1, 0x44, 1, 7)
+        val c = VideoDecoder.parseConfig(data)!!
+        assertEquals("video/hevc", c.mime)
+        assertEquals(1, c.csd.size)
+        assertArrayEquals(data, c.csd[0])
+        assertFalse(c.sameAs(VideoDecoder.parseConfig(byteArrayOf(0, 0, 0, 1, 0x67, 1, 0, 0, 0, 1, 0x68, 2))!!))
+    }
+
+    @Test
+    fun incompleteConfigIsRejected() {
+        assertNull(VideoDecoder.parseConfig(byteArrayOf(0, 0, 0, 1, 0x40, 1, 9, 0, 0, 0, 1, 0x42, 1, 8)))
+        assertNull(VideoDecoder.parseConfig(byteArrayOf(0, 0, 0, 1, 0x67, 1)))
+        assertNull(VideoDecoder.parseConfig(ByteArray(0)))
     }
 
     @Test

@@ -98,34 +98,8 @@ raop_ntp_compare(const void* av, const void* bv)
     }
 }
 
-static int
-raop_ntp_parse_remote_address(raop_ntp_t *raop_ntp, const unsigned char *remote_addr, int remote_addr_len)
-{
-    char current[25];
-    int family;
-    int ret;
-    assert(raop_ntp);
-    if (remote_addr_len == 4) {
-        family = AF_INET;
-    } else if (remote_addr_len == 16) {
-        family = AF_INET6;
-    } else {
-        return -1;
-    }
-    memset(current, 0, sizeof(current));
-    sprintf(current, "%d.%d.%d.%d", remote_addr[0], remote_addr[1], remote_addr[2], remote_addr[3]);
-    logger_log(raop_ntp->logger, LOGGER_DEBUG, "raop_ntp parse remote ip = %s", current);
-    ret = netutils_parse_address(family, current,
-                                 &raop_ntp->remote_saddr,
-                                 sizeof(raop_ntp->remote_saddr));
-    if (ret < 0) {
-        return -1;
-    }
-    raop_ntp->remote_saddr_len = ret;
-    return 0;
-}
-
-raop_ntp_t *raop_ntp_init(logger_t *logger, const unsigned char *remote_addr, int remote_addr_len, unsigned short timing_rport) {
+raop_ntp_t *raop_ntp_init(logger_t *logger, const unsigned char *remote_addr, int remote_addr_len,
+                         unsigned int remote_scope, unsigned short timing_rport) {
     raop_ntp_t *raop_ntp;
 
     assert(logger);
@@ -137,13 +111,12 @@ raop_ntp_t *raop_ntp_init(logger_t *logger, const unsigned char *remote_addr, in
     raop_ntp->logger = logger;
     raop_ntp->timing_rport = timing_rport;
 
-    if (raop_ntp_parse_remote_address(raop_ntp, remote_addr, remote_addr_len) < 0) {
+    int addr_len = netutils_make_address(remote_addr, remote_addr_len, remote_scope, timing_rport, &raop_ntp->remote_saddr);
+    if (addr_len < 0) {
         free(raop_ntp);
         return NULL;
     }
-
-    // Set port on the remote address struct
-    ((struct sockaddr_in *) &raop_ntp->remote_saddr)->sin_port = htons(timing_rport);
+    raop_ntp->remote_saddr_len = addr_len;
 
     raop_ntp->running = 0;
     raop_ntp->joined = 1;
@@ -366,7 +339,6 @@ raop_ntp_start(raop_ntp_t *raop_ntp, unsigned short *timing_lport)
     if (raop_ntp->remote_saddr.ss_family == AF_INET6) {
         use_ipv6 = 1;
     }
-    use_ipv6 = 0;
     if (raop_ntp_init_socket(raop_ntp, use_ipv6) < 0) {
         logger_log(raop_ntp->logger, LOGGER_ERR, "raop_ntp initializing timing socket failed");
         MUTEX_UNLOCK(raop_ntp->run_mutex);

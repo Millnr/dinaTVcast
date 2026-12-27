@@ -289,7 +289,22 @@ static void test_log_tags(void) {
     CHECK(!strcmp(t, "airplay") && !strcmp(m, "[unknown] x"), "anything else is tagged airplay, unchanged");
 }
 
+/* IPv6 loopback instead of IPv4 for every connection of the simulated sender */
+static int use_v6 = 0;
+static int sender_timing_port = 1;
+
 static int connect_tcp(unsigned short port) {
+    if (use_v6) {
+        int fd6 = socket(AF_INET6, SOCK_STREAM, 0);
+        struct sockaddr_in6 a6 = {0};
+        a6.sin6_family = AF_INET6;
+        a6.sin6_port = htons(port);
+        a6.sin6_addr = in6addr_loopback;
+        if (fd6 < 0 || connect(fd6, (struct sockaddr *) &a6, sizeof(a6)) < 0) { if (fd6 >= 0) close(fd6); return -1; }
+        struct timeval tv6 = { 3, 0 };
+        setsockopt(fd6, SOL_SOCKET, SO_RCVTIMEO, &tv6, sizeof(tv6));
+        return fd6;
+    }
     int fd = socket(AF_INET, SOCK_STREAM, 0);
     struct sockaddr_in a = {0};
     a.sin_family = AF_INET;
@@ -603,6 +618,53 @@ static void test_session(void) {
     memcpy(nal2, "\0\0\0\1", 4);
     CHECK(cap.frame_len == sizeof(nal2) && !memcmp(cap.frame, nal2, sizeof(nal2)) && !cap.frame_idr,
           "second frame decrypted with continued keystream");
+
+    /* the sender switches to H.265: hvc1 sample entry with an hvcC box, laid out as iOS sends it */
+    unsigned char hv[256] = {0};
+    static const unsigned char arrays[] = {
+        3, 0xa0, 0, 1, 0, 3, 0x40, 1, 0x0c, 0xa1, 0, 1, 0, 4, 0x42, 1, 1, 0x60, 0xa2, 0, 1, 0, 3, 0x44, 1, 0xc0 };
+    memcpy(hv + 4, "hvc1", 4);
+    memcpy(hv + 90, "hvcC", 4);
+    memcpy(hv + 0x74, arrays, sizeof(arrays));
+    int hv_len = 0x74 + sizeof(arrays);
+    static const unsigned char hv_cfg[] = { 0,0,0,1, 0x40,1,0x0c, 0,0,0,1, 0x42,1,1,0x60, 0,0,0,1, 0x44,1,0xc0 };
+    for (int bad = 1; bad >= 0; bad--) {
+        /* first cut short (must be refused), then complete */
+        memset(hdr, 0, 128);
+        plen = hv_len - bad;
+        memcpy(hdr, &plen, 4);
+        hdr[4] = 0x01; hdr[6] = 0x1e; hdr[7] = 0x01;
+        ts += 1000;
+        memcpy(hdr + 8, &ts, 8);
+        cap.config_len = 0;
+        send(vfd, hdr, 128, 0);
+        send(vfd, hv, plen, 0);
+        wait_for(&cap.config_len, bad ? 300 : 2000);
+        if (bad) CHECK(cap.config_len == 0, "truncated H.265 codec packet refused");
+    }
+    CHECK(cap.config_len == sizeof(hv_cfg) && !memcmp(cap.config, hv_cfg, sizeof(hv_cfg)), "H.265 VPS/SPS/PPS delivered as Annex-B");
+    unsigned char hidr[] = { 0, 0, 0, 5, 0x26, 0x01, 0xaf, 0x11, 0x22 };      /* type 19, IDR_W_RADL */
+    unsigned char htrail[] = { 0, 0, 0, 5, 0x02, 0x01, 0xd0, 0x11, 0x22 };    /* type 1, not an IDR */
+    aes_ctr_encrypt(vctr, hidr, enc, sizeof(hidr));
+    memset(hdr, 0, 128);
+    plen = sizeof(hidr);
+    memcpy(hdr, &plen, 4);
+    memcpy(hdr + 8, &ts, 8);
+    cap.frame_len = 0;
+    send(vfd, hdr, 128, 0);
+    send(vfd, enc, sizeof(hidr), 0);
+    wait_for(&cap.frame_len, 2000);
+    memcpy(hidr, "\0\0\0\1", 4);
+    CHECK(cap.frame_len == sizeof(hv_cfg) + sizeof(hidr) && !memcmp(cap.frame, hv_cfg, sizeof(hv_cfg)) &&
+          !memcmp(cap.frame + sizeof(hv_cfg), hidr, sizeof(hidr)) && cap.frame_idr, "H.265 IDR frame decrypted, config prepended");
+    aes_ctr_encrypt(vctr, htrail, enc, sizeof(htrail));
+    ts += 1000;
+    memcpy(hdr + 8, &ts, 8);
+    cap.frame_len = 0;
+    send(vfd, hdr, 128, 0);
+    send(vfd, enc, sizeof(htrail), 0);
+    wait_for(&cap.frame_len, 2000);
+    CHECK(cap.frame_len == sizeof(htrail) && !cap.frame_idr, "H.265 inter frame is not marked IDR");
     aes_ctr_destroy(vctr);
 
     /* garbage frame: must be dropped, not crash */
@@ -740,7 +802,7 @@ static int start_sender(unsigned short port, const char *model, int padding, uin
     plist_t d = plist_new_dict();
     plist_dict_set_item(d, "ekey", plist_new_data(zero, 72));
     plist_dict_set_item(d, "eiv", plist_new_data(zero, 16));
-    plist_dict_set_item(d, "timingPort", plist_new_uint(1));
+    plist_dict_set_item(d, "timingPort", plist_new_uint(sender_timing_port));
     plist_dict_set_item(d, "timingProtocol", plist_new_string("NTP"));
     plist_dict_set_item(d, "model", plist_new_string(model));
     plist_dict_set_item(d, "osVersion", plist_new_string("27.0.1"));
@@ -837,6 +899,35 @@ static void test_two_senders(void) {
         rtsp(fd, "TEARDOWN", "rtsp://127.0.0.1/1", NULL, NULL, 0, NULL, NULL);
         close(fd);
     }
+    /* the same session over IPv6, including the UDP timing requests to the sender */
+    use_v6 = 1;
+    int probe6 = connect_tcp(port);
+    if (probe6 < 0 && !getenv("CI")) {
+        printf("  skip IPv6 session: no IPv6 loopback on this machine\n");
+    } else {
+        close(probe6);
+        int ntp = socket(AF_INET6, SOCK_DGRAM, 0);
+        struct sockaddr_in6 na = {0};
+        socklen_t nl = sizeof(na);
+        na.sin6_family = AF_INET6;
+        na.sin6_addr = in6addr_loopback;
+        bind(ntp, (struct sockaddr *) &na, sizeof(na));
+        getsockname(ntp, (struct sockaddr *) &na, &nl);
+        struct timeval ntv = { 2, 0 };
+        setsockopt(ntp, SOL_SOCKET, SO_RCVTIMEO, &ntv, sizeof(ntv));
+        sender_timing_port = ntohs(na.sin6_port);
+        uint64_t dport6 = 0;
+        int s6 = start_sender(port, "iPhone15,3", 0, &dport6);
+        CHECK(s6 >= 0 && dport6 > 0, "IPv6: session set up");
+        int v6 = connect_tcp((unsigned short) dport6);
+        CHECK(v6 >= 0, "IPv6: video data connection accepted");
+        unsigned char req[64];
+        CHECK(recv(ntp, req, sizeof(req), 0) == 32, "IPv6: timing request reaches the sender");
+        close(v6); close(s6); close(ntp);
+        sender_timing_port = 1;
+    }
+    use_v6 = 0;
+
     int again = connect_tcp(port);
     CHECK(rtsp(again, "GET", "/info", NULL, NULL, 0, NULL, NULL) == 200, "receiver survives normal session ends");
     close(again);

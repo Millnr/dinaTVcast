@@ -11,18 +11,24 @@ import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 
 /**
- * Decodes the mirrored H.264 stream with MediaCodec straight onto a Surface.
+ * Decodes the mirrored H.264 or H.265 stream with MediaCodec straight onto a Surface.
  *
  * Low latency: every decoded frame is rendered immediately (no PTS scheduling).
  * Frames since the last IDR are kept (bounded), so a Surface that appears late
  * (the activity is started after the session began) or is recreated still gets
  * a picture without waiting for the sender's next IDR, which iOS sends rarely.
- * A new SPS/PPS (rotation, resolution change) reconfigures the decoder.
+ * A new codec config (rotation, resolution change) reconfigures the decoder.
  */
 class VideoDecoder(private val onVideoSize: (width: Int, height: Int) -> Unit) {
 
+    /** MediaCodec type and its codec-specific data buffers (csd-0, csd-1). */
+    class CodecConfig(val mime: String, val csd: List<ByteArray>) {
+        fun sameAs(other: CodecConfig) = mime == other.mime && csd.size == other.csd.size &&
+            csd.indices.all { csd[it].contentEquals(other.csd[it]) }
+    }
+
     private sealed class Item {
-        class Config(val sps: ByteArray, val pps: ByteArray, val width: Int, val height: Int) : Item()
+        class Config(val codec: CodecConfig, val width: Int, val height: Int) : Item()
         class Frame(val data: ByteArray, val ptsUs: Long, val idr: Boolean) : Item()
         class SetSurface(val surface: Surface?, val done: CountDownLatch) : Item()
         object Reset : Item()
@@ -51,14 +57,12 @@ class VideoDecoder(private val onVideoSize: (width: Int, height: Int) -> Unit) {
     }
 
     fun submitConfig(annexB: ByteArray, width: Int, height: Int) {
-        val nals = splitAnnexB(annexB)
-        val sps = nals.firstOrNull { (it[0].toInt() and 0x1F) == 7 }
-        val pps = nals.firstOrNull { (it[0].toInt() and 0x1F) == 8 }
-        if (sps == null || pps == null) {
-            Log.w(TAG, "codec config without SPS/PPS ignored")
+        val codec = parseConfig(annexB)
+        if (codec == null) {
+            Log.w(TAG, "incomplete codec config ignored")
             return
         }
-        queue.offer(Item.Config(withStartCode(sps), withStartCode(pps), width, height))
+        queue.offer(Item.Config(codec, width, height))
     }
 
     fun submitFrame(annexB: ByteArray, ptsUs: Long, idr: Boolean) {
@@ -126,10 +130,10 @@ class VideoDecoder(private val onVideoSize: (width: Int, height: Int) -> Unit) {
 
     private fun handleConfig(item: Item.Config) {
         val old = config
-        val changed = old == null || !old.sps.contentEquals(item.sps) || !old.pps.contentEquals(item.pps)
+        val changed = old == null || !old.codec.sameAs(item.codec)
         config = item
         if (changed) {
-            Log.i(TAG, "new stream format ${item.width}x${item.height}, reconfiguring decoder")
+            Log.i(TAG, "new stream format ${item.codec.mime} ${item.width}x${item.height}, reconfiguring decoder")
             clearGop()
             releaseCodec()
             if (surface != null) startCodec()
@@ -171,9 +175,9 @@ class VideoDecoder(private val onVideoSize: (width: Int, height: Int) -> Unit) {
         val width = if (cfg.width in 16..4096) cfg.width else 1920
         val height = if (cfg.height in 16..4096) cfg.height else 1080
         val c = try {
-            MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+            MediaCodec.createDecoderByType(cfg.codec.mime)
         } catch (e: Exception) {
-            Log.e(TAG, "no H.264 decoder", e)
+            Log.e(TAG, "no decoder for ${cfg.codec.mime}", e)
             return
         }
         val configured = configure(c, buildFormat(cfg, width, height, lowLatency = true), s) ||
@@ -204,9 +208,8 @@ class VideoDecoder(private val onVideoSize: (width: Int, height: Int) -> Unit) {
     }
 
     private fun buildFormat(cfg: Item.Config, width: Int, height: Int, lowLatency: Boolean): MediaFormat =
-        MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
-            setByteBuffer("csd-0", java.nio.ByteBuffer.wrap(cfg.sps))
-            setByteBuffer("csd-1", java.nio.ByteBuffer.wrap(cfg.pps))
+        MediaFormat.createVideoFormat(cfg.codec.mime, width, height).apply {
+            cfg.codec.csd.forEachIndexed { i, data -> setByteBuffer("csd-$i", java.nio.ByteBuffer.wrap(data)) }
             setInteger(MediaFormat.KEY_MAX_WIDTH, maxOf(width, 1920))
             setInteger(MediaFormat.KEY_MAX_HEIGHT, maxOf(height, 1920))
             setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 2 * 1024 * 1024)
@@ -308,10 +311,31 @@ class VideoDecoder(private val onVideoSize: (width: Int, height: Int) -> Unit) {
 
     companion object {
         private const val TAG = "FireMirrorVideo"
+        const val MIME_H264 = "video/avc"
+        const val MIME_H265 = "video/hevc"
         private const val MAX_QUEUED_FRAMES = 240
         private const val MAX_GOP_FRAMES = 900
         private const val MAX_GOP_BYTES = 48L * 1024 * 1024
         private const val INPUT_WAIT_NS = 500_000_000L
+
+        /**
+         * H.264: SPS in csd-0, PPS in csd-1. H.265: VPS + SPS + PPS together in csd-0, as MediaCodec
+         * expects. An H.265 config starts with a VPS (type 32), which no H.264 SPS header looks like.
+         */
+        fun parseConfig(annexB: ByteArray): CodecConfig? {
+            val nals = splitAnnexB(annexB)
+            fun h264(type: Int) = nals.firstOrNull { (it[0].toInt() and 0x1F) == type }
+            fun h265(type: Int) = nals.firstOrNull { ((it[0].toInt() shr 1) and 0x3F) == type }
+            if (nals.isNotEmpty() && ((nals[0][0].toInt() shr 1) and 0x3F) == 32) {
+                val vps = h265(32) ?: return null
+                val sps = h265(33) ?: return null
+                val pps = h265(34) ?: return null
+                return CodecConfig(MIME_H265, listOf(withStartCode(vps) + withStartCode(sps) + withStartCode(pps)))
+            }
+            val sps = h264(7) ?: return null
+            val pps = h264(8) ?: return null
+            return CodecConfig(MIME_H264, listOf(withStartCode(sps), withStartCode(pps)))
+        }
 
         /** NAL units of an Annex-B buffer, without start codes. */
         fun splitAnnexB(data: ByteArray): List<ByteArray> {

@@ -93,9 +93,9 @@ adb logcat -v time -s airplay rtsp pair fairplay mirror FireMirror FireMirrorVid
 - **Protected content shows black.** Netflix, Disney+, Apple TV+ and other DRM (FairPlay) video, and many
   apps that block screen recording, show black or stop. This is by design on the sender side and cannot be
   worked around.
-- Only screen mirroring (H.264). Sending a video URL with the AirPlay "Play on TV" button (HLS, as YouTube
+- Only screen mirroring (H.264 or H.265). Sending a video URL with the AirPlay "Play on TV" button (HLS, as YouTube
   or Safari video do) is not supported; mirror the screen instead.
-- No HEVC/4K mirroring: iOS sends H.264, at up to 1080p from this receiver.
+- No 4K mirroring: this receiver asks for at most 1080p. The iPhone or iPad chooses H.264 or H.265.
 - No PIN or password, and no HomeKit pairing. Anyone on your Wi-Fi can mirror to the TV.
 - Audio and video are played as they arrive. Their sync and delay are not tuned yet (typically a fraction of
   a second).
@@ -110,7 +110,7 @@ adb logcat -v time -s airplay rtsp pair fairplay mirror FireMirror FireMirrorVid
 | --- | --- |
 | mDNS advertising of `_airplay._tcp` and `_raop._tcp` (NsdManager), TXT values from UxPlay | `airplay/AirPlayAdvertiser.kt`, `airplay/AirPlayConfig.kt` |
 | RTSP/HTTP server on port 7000: `/info`, pair-setup, pair-verify, FairPlay `fp-setup`, SETUP, RECORD, TEARDOWN | `cpp/airplay/raop*.c`, `httpd.c`, `pairing.c`, `fairplay_playfair.c` |
-| Mirror stream: AES-CTR decrypt, H.264 NAL to Annex-B | `cpp/airplay/raop_rtp_mirror.c` |
+| Mirror stream: AES-CTR decrypt, H.264/H.265 NAL to Annex-B | `cpp/airplay/raop_rtp_mirror.c` |
 | Video: MediaCodec (low-latency) to a full-screen SurfaceView | `media/VideoDecoder.kt`, `MainActivity.kt` |
 | Audio: RTP, AES-CBC decrypt, AAC-ELD/AAC-LC through MediaCodec or ALAC decoded natively, then AudioTrack | `cpp/airplay/raop_rtp.c`, `cpp/jni_bridge.c`, `media/AudioPlayer.kt` |
 | Foreground service, Wi-Fi/multicast/CPU locks, network-change restart | `MirrorService.kt` |

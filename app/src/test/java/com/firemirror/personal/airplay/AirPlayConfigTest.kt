@@ -20,8 +20,8 @@ class AirPlayConfigTest {
 
     @Test
     fun featuresMatchUxPlay() {
-        assertEquals(0x5A7FFEE6L, AirPlayConfig.FEATURES)
-        assertEquals("0x5A7FFEE6,0x0", AirPlayConfig.FEATURES_STRING)
+        assertEquals(0x400_5A7FFEE6L, AirPlayConfig.FEATURES)
+        assertEquals("0x5A7FFEE6,0x400", AirPlayConfig.FEATURES_STRING)
     }
 
     @Test
@@ -31,6 +31,7 @@ class AirPlayConfigTest {
         assertTrue("bit 9 audio", f and (1L shl 9) != 0L)
         assertTrue("bit 14 FairPlay auth", f and (1L shl 14) != 0L)
         assertTrue("bit 27 legacy pairing", f and (1L shl 27) != 0L)
+        assertTrue("bit 42 multi codec (H.265)", f and (1L shl 42) != 0L)
         assertFalse("bit 0 video", f and 1L != 0L)
         assertFalse("bit 4 HLS", f and (1L shl 4) != 0L)
     }
@@ -64,7 +65,7 @@ class AirPlayConfigTest {
             AirPlayConfig.airplayTxt(mac, pk).map { it.first },
         )
         assertEquals("02:1A:2B:3C:4D:5E", txt["deviceid"])
-        assertEquals("0x5A7FFEE6,0x0", txt["features"])
+        assertEquals("0x5A7FFEE6,0x400", txt["features"])
         assertEquals("false", txt["pw"])
         assertEquals("0x4", txt["flags"])
         assertEquals("AppleTV3,2", txt["model"])
@@ -80,7 +81,7 @@ class AirPlayConfigTest {
         assertEquals("0,1,2,3", txt["cn"])
         assertEquals("true", txt["da"])
         assertEquals("0,3,5", txt["et"])
-        assertEquals("0x5A7FFEE6,0x0", txt["ft"])
+        assertEquals("0x5A7FFEE6,0x400", txt["ft"])
         assertEquals("AppleTV3,2", txt["am"])
         assertEquals("0,1,2", txt["md"])
         assertEquals("false", txt["pw"])
