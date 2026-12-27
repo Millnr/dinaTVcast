@@ -47,6 +47,9 @@ jobs:
       - name: Unit tests
         run: ./gradlew --no-daemon testDebugUnitTest
 
+      - name: Check calls against the oldest supported Android
+        run: ./gradlew lintDebug --stacktrace
+
       - name: Build debug APK
         run: ./gradlew --no-daemon assembleDebug
 

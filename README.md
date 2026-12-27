@@ -1,6 +1,6 @@
 # FireMirror Personal
 
-An AirPlay screen-mirroring receiver for the **Fire TV Stick 4K (2nd gen)**, Fire OS 8 (Android 11).
+An AirPlay screen-mirroring receiver for the **Fire TV Stick 4K** (1st and 2nd gen). Needs Fire OS 6 (Android 7.1) or later.
 iPhones and iPads list it under Screen Mirroring as **Fire TV Mirror**.
 
 It is for personal use only. It has no accounts, payments, analytics or store listing.

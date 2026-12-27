@@ -10,7 +10,7 @@ android {
 
     defaultConfig {
         applicationId = "com.firemirror.personal"
-        minSdk = 28
+        minSdk = 25 // Fire OS 6 (Fire TV Stick 4K 1st gen)
         targetSdk = 30
         // CI passes its run number so every published APK installs as an update
         val build = (System.getenv("GITHUB_RUN_NUMBER") ?: "1").toInt()
@@ -78,9 +78,9 @@ android {
     }
 
     lint {
-        // compileSdk 30 is a deliberate choice for Fire OS 8 (Android 11)
-        disable += listOf("OldTargetApi", "ExpiredTargetSdkVersion", "GradleDependency")
-        abortOnError = false
+        // fails the build on calls that minSdk does not have (they would crash on Fire OS 6)
+        checkOnly += "NewApi"
+        abortOnError = true
     }
 }
 

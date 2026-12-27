@@ -6,6 +6,7 @@ import android.media.AudioTrack
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
 import android.media.MediaFormat
+import android.os.Build
 import android.util.Log
 import com.firemirror.personal.airplay.AirPlayConfig
 import java.nio.ByteBuffer
@@ -115,7 +116,11 @@ class AudioPlayer {
             )
             .setBufferSizeInBytes(maxOf(minBuf * 2, 4 * 4096))
             .setTransferMode(AudioTrack.MODE_STREAM)
-            .setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
+            .apply {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
+                }
+            }
             .build()
             .also {
                 it.setVolume(gain)
